@@ -35,10 +35,20 @@ PY
 echo "PINNED_SOURCES_AND_PATCH=PASS"
 docker compose version
 npm ci --ignore-scripts --no-audit --no-fund
-make image MAKE_SHUFFLE=
-# Source extracted from verified tarball: .gitignore prevents upstream clone.
-make worker-cli-mjs PHP_VERSION=8.4 PHP_VERSION_FULL=8.4.29 MAKE_SHUFFLE= CPU_COUNT=2
+# The upstream aggregate worker target requires source/PhpCliWorker.mjs,
+# which is absent at the pinned commit. FKH uses the raw loader, not that wrapper.
+echo "e1b00078c14c3be24cc536c5ccfc2213afdb75497cff892e9bad4f3230ffbb3b  packages/php-cli-wasm/static.mak" | sha256sum -c -
 LOADER=packages/php-cli-wasm/php8.4-cli-worker.mjs
+BUILD_ARGS=(PHP_VERSION=8.4 PHP_VERSION_FULL=8.4.29 MAKE_SHUFFLE= CPU_COUNT=2)
+make -n "$LOADER" "${BUILD_ARGS[@]}" > "$WORK/direct-plan.log" 2>&1 || { cat "$WORK/direct-plan.log"; exit 1; }
+grep -F -- 'emmake make cli install-cli' "$WORK/direct-plan.log" >/dev/null
+grep -F -- '-s ENVIRONMENT=worker' "$WORK/direct-plan.log" >/dev/null
+grep -F -- '-s MAIN_MODULE=0' "$WORK/direct-plan.log" >/dev/null
+grep -F -- '--enable-mbstring' "$WORK/direct-plan.log" >/dev/null
+echo "RAW_WORKER_BUILD_PLAN=PASS"
+make image MAKE_SHUFFLE=
+# Exact raw worker target still applies PHP patch, configures and compiles.
+make "$LOADER" "${BUILD_ARGS[@]}"
 test -s "$LOADER"
 WASM=()
 for path in packages/php-cli-wasm/php8.4-cli-worker.mjs.wasm packages/php-cli-wasm/php8.4-cli-worker.wasm; do
@@ -71,4 +81,4 @@ for f in sorted(p.rglob('*')):
     if f.is_file(): data[f.relative_to(p).as_posix()]={'sha256':hashlib.sha256(f.read_bytes()).hexdigest(),'bytes':f.stat().st_size}
 (p/'manifest.json').write_text(json.dumps({'status':'QA_RUNTIME_CANDIDATE_NOT_PRODUCTION_APPROVED','php_version_measured':'8.4.29','upstream_commit':'dcd79d8d9d37ceafe7e686d38667d6df789df4fc','php_source_sha256':'f9b561a9990affaf48d0bec376a6b8c15c3324db0eac178b2a90a31bd285db47','github_repository':os.getenv('GITHUB_REPOSITORY'),'github_run_id':os.getenv('GITHUB_RUN_ID'),'github_sha':os.getenv('GITHUB_SHA'),'files':data},indent=2)+'\n')
 PY
-echo "STATUS=PASS_R4B2B_CI_QA_RUNTIME_BUILD; DEPLOYMENT=NO"
+echo "STATUS=PASS_R4B2D_CI_QA_RUNTIME_BUILD; DEPLOYMENT=NO"
