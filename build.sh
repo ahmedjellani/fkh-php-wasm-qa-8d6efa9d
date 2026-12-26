@@ -35,6 +35,10 @@ PY
 echo "PINNED_SOURCES_AND_PATCH=PASS"
 docker compose version
 npm ci --ignore-scripts --no-audit --no-fund
+# Run harness checks before the expensive native compilation.
+cp "$RECIPE/smoke.mjs" "$WORK/upstream/fkh-smoke.mjs"
+./node_modules/.bin/playwright install --with-deps chromium
+node fkh-smoke.mjs --self-test
 # The upstream aggregate worker target requires source/PhpCliWorker.mjs,
 # which is absent at the pinned commit. FKH uses the raw loader, not that wrapper.
 echo "e1b00078c14c3be24cc536c5ccfc2213afdb75497cff892e9bad4f3230ffbb3b  packages/php-cli-wasm/static.mak" | sha256sum -c -
@@ -48,7 +52,8 @@ grep -F -- '--enable-mbstring' "$WORK/direct-plan.log" >/dev/null
 echo "RAW_WORKER_BUILD_PLAN=PASS"
 make image MAKE_SHUFFLE=
 # Exact raw worker target still applies PHP patch, configures and compiles.
-make "$LOADER" "${BUILD_ARGS[@]}"
+make "$LOADER" "${BUILD_ARGS[@]}" 2>&1 | tee "$WORK/native-build.log"
+grep -E "warning: undefined symbol:" "$WORK/native-build.log" > "$OUT/link-warnings.txt" || test "$?" -eq 1
 test -s "$LOADER"
 WASM=()
 for path in packages/php-cli-wasm/php8.4-cli-worker.mjs.wasm packages/php-cli-wasm/php8.4-cli-worker.wasm; do
@@ -68,9 +73,7 @@ done
 docker image inspect seanmorris/php-emscripten-builder --format '{{.Id}}' >"$OUT/builder-image-id.txt"
 docker compose run -T --rm emscripten-builder emcc --version >"$OUT/emscripten-version.txt"
 docker compose run -T --rm emscripten-builder dpkg-query -W >"$OUT/builder-packages.txt"
-cp "$RECIPE/smoke.mjs" "$WORK/upstream/fkh-smoke.mjs"
-# Browser fixture uses an opaque iframe and blob Worker; there is no localhost server.
-./node_modules/.bin/playwright install --with-deps chromium
+# Browser fixture uses an opaque iframe and a classic blob Worker; no localhost server.
 node fkh-smoke.mjs "$OUT" | tee "$OUT/browser-smoke.log"
 # Candidate only: a passing CI run does not authorize redistribution or production.
 python3 - "$OUT" <<'PY'
@@ -81,4 +84,4 @@ for f in sorted(p.rglob('*')):
     if f.is_file(): data[f.relative_to(p).as_posix()]={'sha256':hashlib.sha256(f.read_bytes()).hexdigest(),'bytes':f.stat().st_size}
 (p/'manifest.json').write_text(json.dumps({'status':'QA_RUNTIME_CANDIDATE_NOT_PRODUCTION_APPROVED','php_version_measured':'8.4.29','upstream_commit':'dcd79d8d9d37ceafe7e686d38667d6df789df4fc','php_source_sha256':'f9b561a9990affaf48d0bec376a6b8c15c3324db0eac178b2a90a31bd285db47','github_repository':os.getenv('GITHUB_REPOSITORY'),'github_run_id':os.getenv('GITHUB_RUN_ID'),'github_sha':os.getenv('GITHUB_SHA'),'files':data},indent=2)+'\n')
 PY
-echo "STATUS=PASS_R4B2D_CI_QA_RUNTIME_BUILD; DEPLOYMENT=NO"
+echo "STATUS=PASS_R4B2E_CI_QA_RUNTIME_BUILD; DEPLOYMENT=NO"
