@@ -973,3 +973,31 @@ index b3d3445..80d8c64 100644
  {
  	/* find cached prompt */
  	if (PHPDBG_G(prompt)[1]) {
+diff --git a/third_party/php8.4-src/ext/standard/php_fopen_wrapper.c b/third_party/php8.4-src/ext/standard/php_fopen_wrapper.c
+--- a/third_party/php8.4-src/ext/standard/php_fopen_wrapper.c
++++ b/third_party/php8.4-src/ext/standard/php_fopen_wrapper.c
+@@ -289,8 +289,14 @@
+ #ifdef PHP_WIN32
+ 		pipe_requested = 1;
+ #endif
+ 	} else if (!strncasecmp(path, "fd/", 3)) {
++#ifdef __EMSCRIPTEN__
++		/* Browser-only CLI: numeric descriptors must not reach native FD APIs. */
++		php_stream_wrapper_log_error(wrapper, options,
++			"Direct numeric file descriptors are not supported in browser PHP");
++		return NULL;
++#else
+ 		const char *start;
+ 		char       *end;
+ 		zend_long  fildes_ori;
+ 		int		   dtablesize;
+@@ -335,8 +341,9 @@
+ 				"Error duping file descriptor " ZEND_LONG_FMT "; possibly it doesn't exist: "
+ 				"[%d]: %s", fildes_ori, errno, strerror(errno));
+ 			return NULL;
+ 		}
++#endif
+ 	} else if (!strncasecmp(path, "filter/", 7)) {
+ 		/* Save time/memory when chain isn't specified */
+ 		if (strchr(mode, 'r') || strchr(mode, '+')) {
+ 			mode_rw |= PHP_STREAM_FILTER_READ;

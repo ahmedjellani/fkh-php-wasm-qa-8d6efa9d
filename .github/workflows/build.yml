@@ -1,4 +1,4 @@
-name: PHP 8.4.29 WebAssembly QA Build
+name: PHP 8.4.29 WebAssembly R4B2G QA Build
 on:
   workflow_dispatch:
 permissions:
@@ -22,7 +22,14 @@ jobs:
       - name: Upload unapproved runtime candidate
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
         with:
-          name: fkh-php-8.4.29-qa-runtime
+          name: fkh-php-8.4.29-r4b2g-qa-runtime
           path: qa-artifact/
           if-no-files-found: error
-          retention-days: 3
+          retention-days: 7
+      - name: Upload corresponding source and relink review materials
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: fkh-php-8.4.29-r4b2g-source-relink
+          path: qa-source/
+          if-no-files-found: error
+          retention-days: 7

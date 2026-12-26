@@ -4,7 +4,9 @@ import assert from 'node:assert/strict';
 import vm from 'node:vm';
 import {createRequire} from 'node:module';
 const require=createRequire(import.meta.url);
-const {chromium}=require('playwright');
+const engines=require('playwright');
+const engine=process.env.FKH_QA_BROWSER||'chromium';
+assert.ok(['chromium','firefox','webkit'].includes(engine),'unsupported QA browser');
 const {parse}=require('@babel/parser');
 
 // Convert only the module boundary of the pinned generated loader. Source edits
@@ -47,7 +49,7 @@ function workerEntry(){
    const observedVersion=await php.ccall('pib_php_version','string',[],[],{async:true});
    if(observedVersion!=='8.4.29')throw Error('Unapproved PHP version: '+String(observedVersion));
    await php.ccall('pib_storage_init','number',[],[],{async:true});
-   php.FS.writeFile('/php.ini','memory_limit=32M\nmax_execution_time=3\ndisplay_errors=stderr\nlog_errors=0\nallow_url_fopen=0\nallow_url_include=0\nenable_dl=0\ndisable_functions=exec,passthru,shell_exec,system,proc_open,popen,dl,mail,ini_set,ini_alter,set_time_limit,fsockopen,pfsockopen,stream_socket_client,stream_socket_server,stream_socket_accept\n');
+   php.FS.writeFile('/php.ini','memory_limit=-1\nmax_execution_time=3\ndisplay_errors=stderr\nlog_errors=0\nallow_url_fopen=0\nallow_url_include=0\nenable_dl=0\ndisable_functions=exec,passthru,shell_exec,system,proc_open,popen,dl,mail,ini_set,ini_alter,set_time_limit,fsockopen,pfsockopen,stream_socket_client,stream_socket_server,stream_socket_accept,putenv,proc_close,proc_terminate,proc_get_status,proc_nice\n');
    await php.ccall('pib_init','number',['string'],['cli'],{async:true});
    php.FS.writeFile('/main.php',data.code);
    const cmd=['php','-c','/php.ini','-f','/main.php'];
@@ -62,7 +64,7 @@ function workerEntry(){
 }
 const frame='<!doctype html><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src \'none\';script-src \'unsafe-inline\' \'wasm-unsafe-eval\' blob:;worker-src blob:;connect-src \'none\';base-uri \'none\';form-action \'none\'"><script>let used=false;addEventListener("message",e=>{if(used||e.source!==parent)return;used=true;const d=e.data;let w,url,timer;function done(v){clearTimeout(timer);w?.terminate();if(url)URL.revokeObjectURL(url);parent.postMessage({kind:"done",result:v},"*")}try{url=URL.createObjectURL(new Blob([d.source],{type:"text/javascript"}));w=new Worker(url,{type:"classic"});timer=setTimeout(()=>done({kind:"error",text:"Initialization timeout"}),30000);w.onmessage=({data:v})=>{if(v.kind==="running"){clearTimeout(timer);timer=setTimeout(()=>done({kind:"error",text:"Execution timeout"}),5000);return}done(v)};w.onerror=e=>done({kind:"error",text:String(e.message||"worker startup error")+" @ "+String(e.filename||"unknown")+":"+String(e.lineno||0)+":"+String(e.colno||0)});w.postMessage({wasm:d.wasm,code:d.code,stdin:d.stdin},[d.wasm])}catch(e){done({kind:"error",text:String(e)})}});parent.postMessage({kind:"ready"},"*")</script>';
 const root=process.argv[2]; if(!root)throw Error('QA artifact directory or --self-test required');
-const b=await chromium.launch({headless:true,...(process.env.FKH_QA_CHROMIUM?{executablePath:process.env.FKH_QA_CHROMIUM}:{})});
+const b=await engines[engine].launch({headless:true,...(process.env.FKH_QA_CHROMIUM?{executablePath:process.env.FKH_QA_CHROMIUM}:{})});
 try{
  const page=await b.newPage(); await page.setContent('<!doctype html><title>Isolated QA</title>');
  page.on('console',m=>{if(m.type()==='error'||m.type()==='warning')console.log('BROWSER_CONSOLE:',m.text().slice(0,800))});
@@ -89,12 +91,27 @@ try{
  assert.equal(staleResult.kind,'error');assert.match(staleResult.text,/Unapproved PHP version: 8\.4\.1/);
  assert.throws(()=>classicLoader('import x from "x"; export default x;'),/Unexpected static import/);
  assert.deepEqual(requests,[],'Unexpected HTTP(S) requests in self-test');
+ console.log('QA_BROWSER='+engine);
  console.log('CLASSIC_OPAQUE_WORKER_AND_VERSION_REJECTION_SELF_TEST=PASS');
  if(root==='--self-test'){console.log('BROWSER_HARNESS_SELF_TEST=PASS')}
  else {
  const raw=fs.readFileSync(path.join(root,'php-cli-worker.mjs'),'utf8'), wasm=fs.readFileSync(path.join(root,'php.wasm'));
  assert.ok(wasm.length>0&&wasm.length<64*1024*1024,'runtime size guard');
+ // Parse the actual linear-memory declaration. Reject shared, unbounded,
+ // imported or multi-memory variants instead of trusting build settings.
+ function verifyMemory(bytes){
+  assert.equal(bytes.subarray(0,8).toString('hex'),'0061736d01000000');
+  let pos=8,count=0;
+  function u32(){let n=0,m=1;for(let i=0;i<5;i++){assert.ok(pos<bytes.length);const v=bytes[pos++];n+=(v&127)*m;if(!(v&128)){assert.ok(n<=0xffffffff);return n}m*=128}throw Error('Malformed LEB128')}
+  while(pos<bytes.length){const id=bytes[pos++],size=u32(),end=pos+size;assert.ok(end<=bytes.length);
+   if(id===5){count++;assert.equal(u32(),1);assert.equal(u32(),1,'Memory must have a nonshared maximum');assert.equal(u32(),2048,'128 MiB initial memory');assert.equal(u32(),4096,'256 MiB maximum');assert.equal(pos,end)}
+   pos=end;
+  }assert.equal(count,1);
+ }
+ verifyMemory(wasm);
  const mod=new WebAssembly.Module(wasm);
+ assert.ok(!WebAssembly.Module.imports(mod).some(e=>e.kind==='memory'),'Imported memory prohibited');
+ console.log('WASM_LINEAR_MEMORY_128_256_MIB=PASS');
  for(const name of ['pib_php_version','wasm_sapi_cli_main','pib_storage_init','pib_init'])assert.ok(WebAssembly.Module.exports(mod).some(e=>e.name===name||e.name==='_'+name),'missing export '+name);
  const source=classicLoader(raw)+'\n('+workerEntry.toString()+')();';
  new vm.Script(source);
@@ -114,18 +131,35 @@ try{
   ['nonzero_exit','<?php exit(7);','','',7],
   ['parse_error','<?php missing(','',null,null],
   ['blocked_functions','<?php echo function_exists("exec")||function_exists("ini_set")||function_exists("stream_socket_client")?"bad":"denied";','','denied',0],
-  ['memory_limit','<?php echo ini_get("memory_limit");','','32M',0],
+  ['memory_limit','<?php echo ini_get("memory_limit");','','-1',0],
+  ['ordinary_allocation','<?php $x=str_repeat("x",40*1024*1024);echo strlen($x);','','41943040',0],
+  ['bounded_allocation','<?php $x=str_repeat("x",300*1024*1024);echo "ALLOCATION_SUCCEEDED";','',null,'oom'],
+  ['fresh_after_oom','<?php echo 42;','','42',0],
+  ['putenv_denied','<?php echo function_exists("putenv")?"bad":"denied";','','denied',0],
+  ['output_limit','<?php echo str_repeat("x",20000);','',null,'output'],
   ['timeout','<?php while(true){}','',null,'timeout'],
+  ['fd_reject','<?php foreach(["php://fd/1","PHP://FD/0","php://fd/999999","php://fd/-1","php://filter/read=string.toupper/resource=php://fd/0"] as $p){if(@fopen($p,"r")!==false){echo "bad";exit(9);}}echo "denied";','','denied',0],
+  ['fd_warning','<?php $f=fopen("php://fd/1","w");echo $f===false?"denied":"bad";','','denied','fd-warning'],
+  ['stdio_after_fd','<?php fwrite(STDOUT,trim(fgets(STDIN)));','Hello\n','Hello',0],
  ];
 
  for(const [name,code,stdin,expected,status] of fixtures){
   console.log('BROWSER_QA_RUNNING='+name);
   const result=await execute(source,wasm,code,stdin);
   if(status==='timeout'){assert.equal(result.kind,'error',JSON.stringify(result));assert.equal(result.text,'Execution timeout')}
-  else {assert.equal(result.kind,'result',JSON.stringify(result));const d=JSON.parse(result.text);assert.equal(d.version,'8.4.29');if(status===null){assert.notEqual(d.status,0);assert.match(d.stderr,/Parse error/i)}else{assert.equal(d.status,status,JSON.stringify(d));assert.equal(d.stdout,expected,JSON.stringify(d))}}
+  else if(status==='oom'){
+   if(result.kind==='result'){const d=JSON.parse(result.text);assert.notEqual(d.status,0);assert.ok(!d.stdout.includes('ALLOCATION_SUCCEEDED'));}
+   else {assert.equal(result.kind,'error');assert.doesNotMatch(result.text,/timeout/i);assert.match(result.text,/memory|alloc|abort|out of bounds/i)}
+  }else if(status==='output'){
+   if(result.kind==='result'){const d=JSON.parse(result.text);assert.notEqual(d.status,0);assert.ok(Buffer.byteLength(d.stdout+d.stderr)<=16000)}
+   else {assert.equal(result.kind,'error');assert.match(result.text,/output limit/i)}
+  }else if(status==='fd-warning'){
+   assert.equal(result.kind,'result',JSON.stringify(result));const d=JSON.parse(result.text);assert.equal(d.status,0);assert.equal(d.stdout,expected);assert.match(d.stderr,/Direct numeric file descriptors are not supported in browser PHP/i);
+  }else {assert.equal(result.kind,'result',JSON.stringify(result));const d=JSON.parse(result.text);assert.equal(d.version,'8.4.29');assert.doesNotMatch(d.stderr,/munmap\(\) failed|missing function/i);if(status===null){assert.notEqual(d.status,0);assert.match(d.stderr,/Parse error/i)}else{assert.equal(d.status,status,JSON.stringify(d));assert.equal(d.stdout,expected,JSON.stringify(d))}}
   console.log('BROWSER_QA_'+name.toUpperCase()+'=PASS');
  }
  assert.deepEqual(requests,[],'Unexpected HTTP(S) requests');
  console.log('BROWSER_QA_NO_HTTP_REQUESTS=PASS');
+ console.log('R4B2G_BROWSER_FIXTURES='+fixtures.length+'; ENGINE='+engine);
  }
 }finally{await b.close()}
